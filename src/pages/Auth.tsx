@@ -5,14 +5,16 @@ import { Mail, Lock, User, ArrowLeft, Eye, EyeOff, AlertCircle } from 'lucide-re
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/hooks/use-toast';
-
-interface UserData {
-  id: string;
-  name: string;
-  email: string;
-  password: string;
-  createdAt: string;
-}
+import {
+  auth,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  db,
+  doc,
+  setDoc,
+  Timestamp
+} from '@/integrations/firebase/firebase';
+import { FirebaseError } from 'firebase/app';
 
 const Auth: React.FC = () => {
   const [isLogin, setIsLogin] = useState(true);
@@ -29,92 +31,88 @@ const Auth: React.FC = () => {
     confirmPassword: '',
   });
 
-  const getUsers = (): UserData[] => {
-    const saved = localStorage.getItem('users');
-    return saved ? JSON.parse(saved) : [];
+  const getErrorMessage = (error: unknown) => {
+    if (error instanceof FirebaseError) {
+      switch (error.code) {
+        case 'auth/invalid-email':
+          return 'Email inválido.';
+        case 'auth/user-disabled':
+          return 'Utilizador desativado.';
+        case 'auth/user-not-found':
+          return 'Email não encontrado.';
+        case 'auth/wrong-password':
+          return 'Password incorreta.';
+        case 'auth/email-already-in-use':
+          return 'Este email já está registado.';
+        case 'auth/weak-password':
+          return 'A password deve ter pelo menos 6 caracteres.';
+        default:
+          return 'Ocorreu um erro. Tenta novamente.';
+      }
+    }
+    return 'Ocorreu um erro inesperado.';
   };
 
-  const saveUsers = (users: UserData[]) => {
-    localStorage.setItem('users', JSON.stringify(users));
-  };
-
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setIsLoading(true);
 
-    setTimeout(() => {
+    try {
       if (isLogin) {
-        // Login
-        const users = getUsers();
-        const user = users.find(u => u.email === formData.email);
-        
-        if (!user) {
-          setError('Email não encontrado. Regista-te primeiro.');
-          setIsLoading(false);
-          return;
-        }
+        // Login with Firebase
+        const userCredential = await signInWithEmailAndPassword(auth, formData.email, formData.password);
+        const user = userCredential.user;
 
-        if (user.password !== formData.password) {
-          setError('Password incorreta.');
-          setIsLoading(false);
-          return;
-        }
-
-        // Success - save session
+        // Save session to localStorage for app compatibility
         localStorage.setItem('currentUser', JSON.stringify({
-          id: user.id,
-          name: user.name,
+          id: user.uid,
+          name: user.displayName || formData.email.split('@')[0], // Fallback name
           email: user.email,
         }));
 
-        toast({ title: `Bem-vindo, ${user.name}!` });
+        toast({ title: `Bem-vindo de volta!` });
         navigate('/');
       } else {
-        // Register
+        // Register with Firebase
         if (formData.password !== formData.confirmPassword) {
           setError('As passwords não coincidem.');
           setIsLoading(false);
           return;
         }
 
-        if (formData.password.length < 6) {
-          setError('A password deve ter pelo menos 6 caracteres.');
-          setIsLoading(false);
-          return;
+        const userCredential = await createUserWithEmailAndPassword(auth, formData.email, formData.password);
+        const user = userCredential.user;
+
+        // Store additional user data in Firestore (optional but recommended)
+        try {
+          await setDoc(doc(db, 'users', user.uid), {
+            uid: user.uid,
+            name: formData.name,
+            email: formData.email,
+            createdAt: Timestamp.now(),
+          });
+        } catch (dbError) {
+          console.error("Error creating user document:", dbError);
+          // Continue anyway, as auth was successful
         }
 
-        const users = getUsers();
-        const exists = users.find(u => u.email === formData.email);
-
-        if (exists) {
-          setError('Este email já está registado.');
-          setIsLoading(false);
-          return;
-        }
-
-        const newUser: UserData = {
-          id: Date.now().toString(),
-          name: formData.name,
-          email: formData.email,
-          password: formData.password,
-          createdAt: new Date().toISOString(),
-        };
-
-        saveUsers([...users, newUser]);
-
+        // Save session to localStorage for app compatibility
         localStorage.setItem('currentUser', JSON.stringify({
-          id: newUser.id,
-          name: newUser.name,
-          email: newUser.email,
+          id: user.uid,
+          name: formData.name,
+          email: user.email,
         }));
 
         toast({ title: 'Conta criada com sucesso!' });
         navigate('/');
       }
-
+    } catch (err) {
+      console.error("Auth error:", err);
+      setError(getErrorMessage(err));
+    } finally {
       setIsLoading(false);
-    }, 800);
+    }
   };
 
   return (
@@ -225,7 +223,7 @@ const Auth: React.FC = () => {
 
               <Button type="submit" variant="deal" size="lg" className="w-full" disabled={isLoading}>
                 {isLoading ? (
-                  <span className="animate-pulse">A processar...</span>
+                  <span className="animate-pulse">A comunicar com Firebase...</span>
                 ) : isLogin ? (
                   'Entrar'
                 ) : (
